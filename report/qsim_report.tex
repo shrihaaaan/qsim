@@ -1,0 +1,181 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[colorlinks=true,urlcolor=blue!60!black,linkcolor=black,citecolor=black]{hyperref}
+\graphicspath{{../figures/}}
+
+\newcommand{\ket}[1]{\lvert #1\rangle}
+\newcommand{\bra}[1]{\langle #1\rvert}
+
+\title{\textbf{qsim}: A Statevector Quantum Circuit Simulator\\with Pauli Noise, Written from Scratch}
+\author{Shrihan Sahoo\\
+\small B.Sc.\ (Research) Physics, Shiv Nadar University\\
+\small \href{mailto:ss758@snu.edu.in}{ss758@snu.edu.in} \quad
+\href{https://github.com/shrihaaaan/qsim}{github.com/shrihaaaan/qsim}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+I built \textbf{qsim}, a quantum circuit simulator in pure NumPy. It stores an $n$-qubit
+state as $2^n$ complex amplitudes and applies $k$-qubit gates by tensor contraction, so it never
+forms a $2^n\times 2^n$ matrix. Noise is modelled as random Pauli errors after each gate and
+simulated with quantum trajectories, with an exact density-matrix mode for comparison. On 1{,}080
+random circuits of 1--14 qubits, qsim agrees with Qiskit to $1.2\times10^{-15}$. In a noise study
+of mirror circuits, the error-free fraction follows $(1-p)^N$ and crosses $1/e$ at $N\approx 1/p$,
+while the return probability stays higher and saturates at $1/2^n$, the value for a maximally
+mixed state. Grover's search reproduces the textbook success probability on 2--7 qubits.
+\end{abstract}
+
+\section{Method}
+
+\paragraph{States and gates.}
+An $n$-qubit pure state is $\ket{\psi}=\sum_{b}\psi_b\ket{b}$ with $b\in\{0,1\}^n$; qsim uses the
+textbook ordering in which qubit 0 is the leftmost bit. Gates are unitary matrices. Rotations use
+$R_P(\theta)=e^{-i\theta P/2}=\cos\tfrac{\theta}{2}\,I-i\sin\tfrac{\theta}{2}\,P$, valid for any
+Pauli $P$ since $P^2=I$. The gate set is $\{X,Y,Z,H,S,T,R_X,R_Y,R_Z,\mathrm{CNOT},\mathrm{CZ},
+\mathrm{SWAP},\mathrm{CCZ},\mathrm{CCX}\}$, multi-controlled $Z$, and arbitrary unitaries.
+
+\paragraph{Applying a gate.}
+The vector $\psi$ is reshaped into a rank-$n$ tensor $\psi_{b_0b_1\cdots b_{n-1}}$, and a $k$-qubit
+gate into a rank-$2k$ tensor $U_{o_1\cdots o_k,\,i_1\cdots i_k}$. Acting on qubits $(q_1,\dots,q_k)$,
+\begin{equation}
+\psi'_{\dots o_1 \dots o_k \dots} \;=\; \sum_{i_1,\dots,i_k} U_{o_1\cdots o_k,\,i_1\cdots i_k}\;
+\psi_{\dots i_1 \dots i_k \dots},
+\end{equation}
+implemented with \texttt{np.tensordot} followed by \texttt{np.moveaxis}. This costs
+$O(2^{n+k})$ time and $O(2^n)$ memory, compared with $O(4^n)$ memory for the Kronecker-product
+form $I\otimes\cdots\otimes U\otimes\cdots\otimes I$. The same code handles any $k$.
+
+\paragraph{Measurement.} Outcomes are sampled from the Born rule, $P(b)=|\psi_b|^2$.
+
+\paragraph{Noise.}
+After every gate, each qubit it touched independently suffers $X$, $Y$ or $Z$ with probabilities
+$(p_x,p_y,p_z)$. Bit-flip is $(p,0,0)$, phase-flip $(0,0,p)$ and depolarizing $(p/3,p/3,p/3)$.
+The \emph{trajectory} method samples one error history per shot and keeps a pure state, which costs
+$2^n$ memory. The \emph{density-matrix} method evolves
+\begin{equation}
+\rho \;\mapsto\; (1-p_x-p_y-p_z)\,\rho + p_x X\rho X + p_y Y\rho Y + p_z Z\rho Z
+\end{equation}
+exactly, at $4^n$ memory. It reuses the statevector routine by treating $\rho$ as a $2n$-qubit
+tensor, applying $U$ to the row axes and $U^{*}$ to the column axes. The average of
+$\ket{\psi}\bra{\psi}$ over trajectories must converge to $\rho$, which serves as a check of both.
+
+\section{Validation}
+\begin{itemize}\setlength\itemsep{2pt}
+\item \textbf{Unit tests.} 160 \texttt{pytest} tests cover unitarity, identities such as
+$T^2=S$ and $R_X(\pi)=-iX$, qubit ordering for non-adjacent and reversed controls, norm
+preservation, $U U^{-1}=I$ on random circuits, noise-channel statistics, and agreement of the
+trajectory and density-matrix methods (max element difference $<0.03$ at 6{,}000 shots).
+\item \textbf{Qiskit cross-check.} 1{,}080 random circuits (60 gates each, mixing 1-, 2- and
+3-qubit gates on 1--14 qubits) were run on qsim and on \texttt{qiskit.quantum\_info.Statevector},
+converting Qiskit's little-endian order with \texttt{reverse\_qargs()}. The worst amplitude
+difference was $1.2\times10^{-15}$, i.e.\ floating-point round-off.
+\end{itemize}
+
+\section{Results}
+
+\subsection{Noise in mirror circuits}
+A random brickwork circuit $U$ of depth $d$ (random single-qubit rotations, then CNOTs on even and
+odd neighbour pairs) is followed by $U^{-1}$, so the noiseless output is always $\ket{0\cdots0}$.
+With depolarizing $p=0.01$ and 600 trajectories per depth, I recorded the fraction of runs with no
+error and the probability of returning to $\ket{0\cdots0}$ (Fig.~\ref{fig:noise}). Here $N$ is the
+number of gate--qubit slots where an error can occur.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{noise_vs_depth.png}
+\caption{Mirror circuits on 3 and 4 qubits. Points: trajectories (600 shots). Red line: exact
+density-matrix return probability. Dashed: $(1-p)^N$.}
+\label{fig:noise}
+\end{figure}
+
+\begin{enumerate}\setlength\itemsep{2pt}
+\item \textbf{The error-free fraction follows $(1-p)^N$} and crosses $1/e$ at $N\approx 1/p=100$,
+because $(1-p)^{1/p}\to e^{-1}$ for small $p$.
+\item \textbf{The return probability is always higher than the error-free fraction}, because not
+every error changes the outcome. A $Z$ error on a qubit in $\ket{0}$ only multiplies by $+1$, two
+errors can cancel, and a scrambled state still reaches $\ket{0\cdots0}$ by chance.
+\item \textbf{The return probability saturates at $1/2^n$}: measured $0.125\pm0.004$ for 3 qubits
+and $0.063\pm0.002$ for 4 qubits (exact: $0.1250$, $0.0625$). Repeated random Pauli errors drive
+the state to the maximally mixed state $I/2^n$, where every outcome is equally likely. Adding one
+qubit halved the plateau, as predicted.
+\item Trajectory estimates agree with the exact density-matrix values within sampling error
+(e.g.\ 3 qubits, $N=140$: $0.390$ vs.\ $0.372$, standard error $\approx0.02$).
+\end{enumerate}
+
+\subsection{Grover's search}
+The oracle wraps a multi-controlled $Z$ in $X$ gates on the qubits that should be 0; the diffuser
+is $H^{\otimes n}X^{\otimes n}(\text{MCZ})X^{\otimes n}H^{\otimes n}$. After $k$ iterations the
+success probability should be $\sin^2((2k+1)\theta)$ with $\sin\theta=2^{-n/2}$.
+qsim matches this to all printed digits (Table~\ref{tab:grover}), including the overshoot when
+too many iterations are applied (Fig.~\ref{fig:grover}).
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabular}{ccccc}
+\toprule
+qubits & iterations $k$ & $P$ (qsim) & $\sin^2((2k+1)\theta)$ & shots on marked / 1000\\
+\midrule
+2 & 1 & 1.0000 & 1.0000 & 1000\\
+3 & 2 & 0.9453 & 0.9453 & 948\\
+4 & 3 & 0.9613 & 0.9613 & 955\\
+5 & 4 & 0.9992 & 0.9992 & 997\\
+6 & 6 & 0.9966 & 0.9966 & 995\\
+7 & 8 & 0.9956 & 0.9956 & 995\\
+\bottomrule
+\end{tabular}
+\caption{Grover's search at the optimal iteration count.}
+\label{tab:grover}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\linewidth]{grover.png}
+\caption{Left: 3-qubit Grover with a CCZ oracle. Right: success probability against iterations
+on 5 qubits, with the analytic curve.}
+\label{fig:grover}
+\end{figure}
+
+\subsection{Performance}
+At 12 qubits one gate takes 0.03\,ms by tensor contraction versus 183\,ms with the full
+$2^n\times2^n$ matrix (about $6{,}800\times$), which already needs 256\,MiB (Fig.~\ref{fig:bench}).
+A 26-qubit GHZ circuit (1\,GiB state vector) ran in 37\,s on a 2-core machine. Since memory is
+$16\cdot2^n$ bytes, a 16\,GiB laptop is limited to about 29 qubits.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\linewidth]{benchmark.png}
+\caption{Left: time per gate. Right: memory for the state vector vs.\ a full gate matrix.}
+\label{fig:bench}
+\end{figure}
+
+\section{Lessons and next steps}
+The most error-prone part of the design is qubit ordering: qsim and Qiskit use opposite bit conventions, and a
+wrong axis permutation passes most simple tests. A CNOT with its control \emph{after} its target
+catches it. Comparing two independent noise methods also proved more useful than any single
+statistical test.
+
+Next, I plan to (i) implement the 3-qubit bit-flip code on qsim and measure the logical error rate
+against $p$, then scale to larger codes with Stim; (ii) add amplitude damping ($T_1$), which is
+not a Pauli channel and needs Kraus operators; and (iii) fit the depolarizing model to published
+calibration data from IBM devices.
+
+\begin{thebibliography}{9}\small
+\bibitem{nc} M.~A.~Nielsen and I.~L.~Chuang, \emph{Quantum Computation and Quantum Information},
+10th anniv.\ ed., Cambridge University Press (2010), Ch.~2, 4, 6, 8.
+\bibitem{grover} L.~K.~Grover, ``A fast quantum mechanical algorithm for database search,''
+\emph{Proc.\ 28th ACM STOC}, 212--219 (1996).
+\bibitem{qiskit} Qiskit contributors, \emph{Qiskit: An open-source framework for quantum computing},
+\url{https://www.ibm.com/quantum/qiskit}.
+\end{thebibliography}
+
+\end{document}
